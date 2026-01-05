@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoiceGen | Premium AI TTS</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+</head>
+
+<body>
+    <div class="background-blobs">
+        <div class="blob blob-1"></div>
+        <div class="blob blob-2"></div>
+        <div class="blob blob-3"></div>
+    </div>
+
+    <main class="container">
+        <header class="header">
+            <div class="logo">
+                <i class="ph-fill ph-wave-sine"></i>
+                <span>VoiceGen</span>
+            </div>
+            <p class="subtitle">Transform text into lifelike speech instantly.</p>
+        </header>
+
+        <div class="glass-card">
+            <div class="input-group">
+                <label for="text-input">The Script (Use [PAUSE: 10] for 10s silence)</label>
+                <textarea id="text-input" placeholder="Ex: Welcome... [PAUSE: 5] Let's begin." rows="5"></textarea>
+            </div>
+
+            <div class="controls">
+                <div class="voice-select-wrapper">
+                    <label for="voice-select">Voice</label>
+                    <div class="custom-select">
+                        <select id="voice-select">
+                            <option value="nova">Nova (Femme - Énergique)</option>
+                            <option value="shimmer">Shimmer (Femme - Claire/Douce)</option>
+                            <option value="alloy">Alloy (Neutre/Femme - Équilibré)</option>
+                            <option value="echo">Echo (Homme - Chaleureux)</option>
+                            <option value="fable">Fable (Homme - Britannique)</option>
+                            <option value="onyx">Onyx (Homme - Profond)</option>
+                        </select>
+                        <i class="ph ph-caret-down"></i>
+                    </div>
+                </div>
+
+                <button id="generate-btn" class="btn-primary">
+                    <span class="btn-text">Generate Audio</span>
+                    <span class="btn-icon"><i class="ph-bold ph-magic-wand"></i></span>
+                    <div class="loader hidden"></div>
+                </button>
+            </div>
+        </div>
+
+        <div id="result-container" class="glass-card result-card hidden">
+            <div class="player-wrapper">
+                <button id="play-pause-btn" class="btn-icon-round">
+                    <i class="ph-fill ph-play"></i>
+                </button>
+                <div class="waveform-visualizer">
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                    <div class="bar"></div>
+                </div>
+                <div class="time-display">0:00 / 0:00</div>
+            </div>
+            <a id="download-link" href="#" class="btn-secondary" download="speech.wav">
+                <i class="ph-bold ph-download-simple"></i> Download
+            </a>
+            <audio id="audio-player" hidden></audio>
+        </div>
+    </main>
+
+    <script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+
+</html>
