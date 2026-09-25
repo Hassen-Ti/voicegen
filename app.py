@@ -1,24 +1,88 @@
+import io
 import os
-from flask import Flask, render_template, request, send_file, jsonify
+import uuid
+from collections import OrderedDict
+
+from flask import Flask, render_template, request, send_file, jsonify, url_for
 from openai import OpenAI
 from dotenv import load_dotenv
-import io
+from twilio.twiml.voice_response import VoiceResponse, Gather
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from knowledge_base import (
+    ASSISTANT_PERSONA,
+    build_context_block,
+    find_relevant_entries,
+    is_goodbye,
+)
 
 # Load environment variables (if .env exists, though user said key is in OS env)
 load_dotenv()
 
 app = Flask(__name__)
+# Trust X-Forwarded-Proto/Host from the tunnel/reverse proxy (ngrok, Render, ...)
+# so audio URLs generated for Twilio use the public https:// host, not http://localhost.
+app.wsgi_app = ProxyFix(app.wsgi_app, x_proto=1, x_host=1)
 
 # Initialize OpenAI client
 # It will automatically look for OPENAI_API_KEY in environment variables
 client = OpenAI()
 
-# Default persona used when the user hasn't customized the assistant's instructions.
-DEFAULT_ASSISTANT_INSTRUCTIONS = (
-    "Tu es un agent du service client, courtois, concis et efficace. "
-    "Reponds toujours en francais, en 1 a 3 phrases maximum. "
-    "Si tu ne connais pas la reponse, dis-le et propose de transferer a un humain."
-)
+PHONE_VOICE = "nova"
+
+# Per-call conversation memory, keyed by Twilio CallSid. In-memory only: fine
+# for a demo/single-instance deploy, resets on restart.
+call_sessions = {}
+
+# Generated reply/greeting clips for phone calls, served back to Twilio's
+# <Play>. Bounded so it can't grow unbounded over a long-running process.
+audio_store = OrderedDict()
+AUDIO_STORE_MAX = 50
+
+
+def generate_reply(message, history, instructions=None):
+    """Text -> text: one customer-service turn, grounded in the glossary."""
+    system_prompt = (instructions or "").strip() or ASSISTANT_PERSONA
+    context_block = build_context_block(find_relevant_entries(message))
+    if context_block:
+        system_prompt = f"{system_prompt}\n\n{context_block}"
+
+    trimmed_history = (history or [])[-8:]
+    messages = [{"role": "system", "content": system_prompt}]
+    messages.extend(
+        {"role": turn.get("role"), "content": turn.get("content")}
+        for turn in trimmed_history
+        if turn.get("role") in ("user", "assistant") and turn.get("content")
+    )
+    messages.append({"role": "user", "content": message})
+
+    completion = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=messages,
+        temperature=0.4,
+        max_tokens=300,
+    )
+    return completion.choices[0].message.content.strip()
+
+
+def synthesize_speech_bytes(text, voice="alloy"):
+    """Text -> speech: raw WAV bytes for a short single-shot clip."""
+    response = client.audio.speech.create(
+        model="tts-1",
+        voice=voice,
+        response_format="wav",
+        input=text[:4000],
+    )
+    return response.content
+
+
+def store_audio(data: bytes) -> str:
+    audio_id = uuid.uuid4().hex
+    audio_store[audio_id] = data
+    while len(audio_store) > AUDIO_STORE_MAX:
+        audio_store.popitem(last=False)
+    return audio_id
+
 
 @app.route('/')
 def index():
@@ -182,30 +246,12 @@ def chat_reply():
         data = request.json
         message = (data.get('message') or '').strip()
         history = data.get('history') or []  # [{role: 'user'|'assistant', content: str}, ...]
-        instructions = (data.get('instructions') or '').strip() or DEFAULT_ASSISTANT_INSTRUCTIONS
+        instructions = data.get('instructions')
 
         if not message:
             return jsonify({'error': 'No message provided'}), 400
 
-        # Keep only the last few turns so the request stays small and cheap.
-        trimmed_history = history[-8:]
-
-        messages = [{"role": "system", "content": instructions}]
-        messages.extend(
-            {"role": turn.get("role"), "content": turn.get("content")}
-            for turn in trimmed_history
-            if turn.get("role") in ("user", "assistant") and turn.get("content")
-        )
-        messages.append({"role": "user", "content": message})
-
-        completion = client.chat.completions.create(
-            model="gpt-4o-mini",
-            messages=messages,
-            temperature=0.4,
-            max_tokens=300,
-        )
-
-        reply = completion.choices[0].message.content.strip()
+        reply = generate_reply(message, history, instructions)
         return jsonify({'reply': reply})
 
     except Exception as e:
@@ -224,15 +270,10 @@ def speak_reply():
         if not text:
             return jsonify({'error': 'No text provided'}), 400
 
-        response = client.audio.speech.create(
-            model="tts-1",
-            voice=voice,
-            response_format="wav",
-            input=text[:4000],
-        )
+        audio_bytes = synthesize_speech_bytes(text, voice)
 
         return send_file(
-            io.BytesIO(response.content),
+            io.BytesIO(audio_bytes),
             mimetype="audio/wav",
             as_attachment=False,
             download_name="reply.wav",
@@ -241,6 +282,91 @@ def speak_reply():
     except Exception as e:
         print(f"Error (speak): {e}")
         return jsonify({'error': str(e)}), 500
+
+
+# --- Phone channel (Twilio) --------------------------------------------------
+# Same STT -> LLM -> TTS loop as the web assistant, but:
+#  - speech-to-text is done by Twilio itself (Gather input="speech"), no need
+#    to call Whisper here;
+#  - replies are read back as generated audio via <Play>, looping with
+#    another <Gather> until the caller says goodbye or stays silent twice.
+
+@app.route('/voice/incoming', methods=['POST'])
+def voice_incoming():
+    call_sid = request.form.get('CallSid', 'unknown')
+    call_sessions[call_sid] = {"history": [], "silence": 0}
+
+    greeting = (
+        "Bonjour, vous etes en contact avec l'assistante vocale du service "
+        "client NordColis. Comment puis-je vous aider ?"
+    )
+    audio_id = store_audio(synthesize_speech_bytes(greeting, PHONE_VOICE))
+
+    vr = VoiceResponse()
+    gather = Gather(input='speech', action='/voice/handle', method='POST',
+                     language='fr-FR', speechTimeout='auto', timeout=6)
+    gather.play(url_for('serve_voice_audio', audio_id=audio_id, _external=True))
+    vr.append(gather)
+    # If the caller hangs up mid-greeting or Gather is skipped, try once more.
+    vr.redirect('/voice/incoming')
+    return str(vr), 200, {'Content-Type': 'text/xml'}
+
+
+@app.route('/voice/handle', methods=['POST'])
+def voice_handle():
+    call_sid = request.form.get('CallSid', 'unknown')
+    speech_result = (request.form.get('SpeechResult') or '').strip()
+    session = call_sessions.setdefault(call_sid, {"history": [], "silence": 0})
+
+    vr = VoiceResponse()
+
+    if not speech_result:
+        session['silence'] += 1
+        if session['silence'] >= 2:
+            farewell = "Je n'ai pas entendu de reponse. N'hesitez pas a rappeler, au revoir."
+            audio_id = store_audio(synthesize_speech_bytes(farewell, PHONE_VOICE))
+            vr.play(url_for('serve_voice_audio', audio_id=audio_id, _external=True))
+            vr.hangup()
+            call_sessions.pop(call_sid, None)
+            return str(vr), 200, {'Content-Type': 'text/xml'}
+
+        reprompt = "Je n'ai pas bien entendu, pouvez-vous repeter ?"
+        audio_id = store_audio(synthesize_speech_bytes(reprompt, PHONE_VOICE))
+        gather = Gather(input='speech', action='/voice/handle', method='POST',
+                         language='fr-FR', speechTimeout='auto', timeout=6)
+        gather.play(url_for('serve_voice_audio', audio_id=audio_id, _external=True))
+        vr.append(gather)
+        return str(vr), 200, {'Content-Type': 'text/xml'}
+
+    session['silence'] = 0
+
+    if is_goodbye(speech_result):
+        farewell = "Merci de votre appel, tres bonne journee !"
+        audio_id = store_audio(synthesize_speech_bytes(farewell, PHONE_VOICE))
+        vr.play(url_for('serve_voice_audio', audio_id=audio_id, _external=True))
+        vr.hangup()
+        call_sessions.pop(call_sid, None)
+        return str(vr), 200, {'Content-Type': 'text/xml'}
+
+    reply = generate_reply(speech_result, session['history'], ASSISTANT_PERSONA)
+    session['history'].append({'role': 'user', 'content': speech_result})
+    session['history'].append({'role': 'assistant', 'content': reply})
+    session['history'] = session['history'][-12:]
+
+    audio_id = store_audio(synthesize_speech_bytes(reply, PHONE_VOICE))
+    gather = Gather(input='speech', action='/voice/handle', method='POST',
+                     language='fr-FR', speechTimeout='auto', timeout=6)
+    gather.play(url_for('serve_voice_audio', audio_id=audio_id, _external=True))
+    vr.append(gather)
+    return str(vr), 200, {'Content-Type': 'text/xml'}
+
+
+@app.route('/voice/audio/<audio_id>')
+def serve_voice_audio(audio_id):
+    data = audio_store.get(audio_id)
+    if not data:
+        return '', 404
+    return send_file(io.BytesIO(data), mimetype='audio/wav')
 
 
 if __name__ == '__main__':
