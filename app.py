@@ -13,6 +13,13 @@ app = Flask(__name__)
 # It will automatically look for OPENAI_API_KEY in environment variables
 client = OpenAI()
 
+# Default persona used when the user hasn't customized the assistant's instructions.
+DEFAULT_ASSISTANT_INSTRUCTIONS = (
+    "Tu es un agent du service client, courtois, concis et efficace. "
+    "Reponds toujours en francais, en 1 a 3 phrases maximum. "
+    "Si tu ne connais pas la reponse, dis-le et propose de transferer a un humain."
+)
+
 @app.route('/')
 def index():
     return render_template('index.html')
@@ -143,6 +150,98 @@ def generate_audio():
     except Exception as e:
         print(f"Error: {e}")
         return jsonify({'error': str(e)}), 500
+
+@app.route('/api/transcribe', methods=['POST'])
+def transcribe_audio():
+    """Speech -> text (the 'listening' part of the STT -> LLM -> TTS loop)."""
+    try:
+        audio_file = request.files.get('audio')
+        if not audio_file:
+            return jsonify({'error': 'No audio provided'}), 400
+
+        # Whisper needs a filename with an extension to detect the format.
+        audio_file.filename = audio_file.filename or 'recording.webm'
+
+        transcript = client.audio.transcriptions.create(
+            model="whisper-1",
+            file=(audio_file.filename, audio_file.stream, audio_file.mimetype),
+            language="fr",
+        )
+
+        return jsonify({'text': transcript.text})
+
+    except Exception as e:
+        print(f"Error (transcribe): {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/chat', methods=['POST'])
+def chat_reply():
+    """Text -> text (the 'understanding' part): a customer-service style reply."""
+    try:
+        data = request.json
+        message = (data.get('message') or '').strip()
+        history = data.get('history') or []  # [{role: 'user'|'assistant', content: str}, ...]
+        instructions = (data.get('instructions') or '').strip() or DEFAULT_ASSISTANT_INSTRUCTIONS
+
+        if not message:
+            return jsonify({'error': 'No message provided'}), 400
+
+        # Keep only the last few turns so the request stays small and cheap.
+        trimmed_history = history[-8:]
+
+        messages = [{"role": "system", "content": instructions}]
+        messages.extend(
+            {"role": turn.get("role"), "content": turn.get("content")}
+            for turn in trimmed_history
+            if turn.get("role") in ("user", "assistant") and turn.get("content")
+        )
+        messages.append({"role": "user", "content": message})
+
+        completion = client.chat.completions.create(
+            model="gpt-4o-mini",
+            messages=messages,
+            temperature=0.4,
+            max_tokens=300,
+        )
+
+        reply = completion.choices[0].message.content.strip()
+        return jsonify({'reply': reply})
+
+    except Exception as e:
+        print(f"Error (chat): {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/speak', methods=['POST'])
+def speak_reply():
+    """Text -> speech (the 'talking back' part): a short single-shot TTS clip."""
+    try:
+        data = request.json
+        text = (data.get('text') or '').strip()
+        voice = data.get('voice', 'alloy')
+
+        if not text:
+            return jsonify({'error': 'No text provided'}), 400
+
+        response = client.audio.speech.create(
+            model="tts-1",
+            voice=voice,
+            response_format="wav",
+            input=text[:4000],
+        )
+
+        return send_file(
+            io.BytesIO(response.content),
+            mimetype="audio/wav",
+            as_attachment=False,
+            download_name="reply.wav",
+        )
+
+    except Exception as e:
+        print(f"Error (speak): {e}")
+        return jsonify({'error': str(e)}), 500
+
 
 if __name__ == '__main__':
     app.run(debug=True)

@@ -1,6 +1,6 @@
-# VoiceGen - Coach Équestre TTS
+# VoiceGen - Coach Équestre TTS & Assistant Vocal
 
-Un générateur de Text-to-Speech (TTS) conçu pour créer des séances d'équitation guidées (ou autre) avec des pauses intelligentes, utilisant l'API OpenAI.
+Un générateur de Text-to-Speech (TTS) conçu pour créer des séances d'équitation guidées (ou autre) avec des pauses intelligentes, ainsi qu'un assistant vocal type "service client" (écoute → compréhension → réponse parlée), le tout via l'API OpenAI.
 
 ## Fonctionnalités
 
@@ -9,6 +9,10 @@ Un générateur de Text-to-Speech (TTS) conçu pour créer des séances d'équit
 - **Pauses Intelligentes** : Insérez `[PAUSE: 60]` dans votre texte pour ajouter 60 secondes de silence automatiquement.
 - **Support Longs Textes** : Gère automatiquement les textes dépassant la limite de 4096 caractères d'OpenAI.
 - **Sortie WAV** : Fichiers audio haute qualité prêts à l'emploi.
+- **Assistant Service Client** : un onglet dédié qui reproduit le pipeline utilisé par les frameworks de bots vocaux de référence (Pipecat, LiveKit Agents) :
+  1. **Écoute** — micro navigateur → transcription (`/api/transcribe`, Whisper).
+  2. **Compréhension** — réponse contextualisée par un LLM (`/api/chat`, GPT-4o mini), avec des consignes/contexte métier personnalisables et un historique de conversation.
+  3. **Réponse parlée** — la réponse est vocalisée automatiquement (`/api/speak`, TTS).
 
 ## Installation
 

@@ -29,6 +29,16 @@
             <p class="subtitle">Transform text into lifelike speech instantly.</p>
         </header>
 
+        <div class="tabs">
+            <button class="tab-btn active" data-tab="tts-panel">
+                <i class="ph-bold ph-magic-wand"></i> Générateur TTS
+            </button>
+            <button class="tab-btn" data-tab="assistant-panel">
+                <i class="ph-bold ph-headset"></i> Assistant Service Client
+            </button>
+        </div>
+
+        <div id="tts-panel" class="tab-panel">
         <div class="glass-card">
             <div class="input-group">
                 <label for="text-input">The Script (Use [PAUSE: 10] for 10s silence)</label>
@@ -84,6 +94,54 @@
                 <i class="ph-bold ph-download-simple"></i> Download
             </a>
             <audio id="audio-player" hidden></audio>
+        </div>
+        </div>
+
+        <div id="assistant-panel" class="tab-panel hidden">
+            <div class="glass-card">
+                <div class="input-group">
+                    <label for="assistant-instructions">Contexte / consignes (optionnel)</label>
+                    <textarea id="assistant-instructions" rows="2"
+                        placeholder="Ex: Tu es l'assistant du service client de la boutique X. Reste courtois et concis."></textarea>
+                </div>
+
+                <div class="controls">
+                    <div class="voice-select-wrapper">
+                        <label for="assistant-voice-select">Voix de l'assistant</label>
+                        <div class="custom-select">
+                            <select id="assistant-voice-select">
+                                <option value="nova">Nova (Femme - Énergique)</option>
+                                <option value="shimmer">Shimmer (Femme - Claire/Douce)</option>
+                                <option value="alloy">Alloy (Neutre/Femme - Équilibré)</option>
+                                <option value="echo">Echo (Homme - Chaleureux)</option>
+                                <option value="fable">Fable (Homme - Britannique)</option>
+                                <option value="onyx">Onyx (Homme - Profond)</option>
+                            </select>
+                            <i class="ph ph-caret-down"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="glass-card chat-card">
+                <div id="chat-messages" class="chat-messages">
+                    <div class="chat-bubble assistant">
+                        Bonjour ! Comment puis-je vous aider aujourd'hui ?
+                    </div>
+                </div>
+
+                <div class="chat-input-row">
+                    <button id="mic-btn" class="btn-icon-round" title="Parler">
+                        <i class="ph-fill ph-microphone"></i>
+                    </button>
+                    <input id="chat-input" type="text" placeholder="Écrivez votre question..." />
+                    <button id="chat-send-btn" class="btn-icon-round" title="Envoyer">
+                        <i class="ph-fill ph-paper-plane-tilt"></i>
+                    </button>
+                </div>
+                <p id="assistant-status" class="assistant-status"></p>
+                <audio id="assistant-audio-player" hidden></audio>
+            </div>
         </div>
     </main>
 

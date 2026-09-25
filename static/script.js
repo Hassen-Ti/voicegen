@@ -116,4 +116,156 @@ document.addEventListener('DOMContentLoaded', () => {
         const s = Math.floor(seconds % 60);
         return `${m}:${s.toString().padStart(2, '0')}`;
     }
+
+    // --- Tabs ---
+    const tabButtons = document.querySelectorAll('.tab-btn');
+    const tabPanels = document.querySelectorAll('.tab-panel');
+
+    tabButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            tabButtons.forEach((b) => b.classList.remove('active'));
+            btn.classList.add('active');
+
+            tabPanels.forEach((panel) => {
+                panel.classList.toggle('hidden', panel.id !== btn.dataset.tab);
+            });
+        });
+    });
+
+    // --- Assistant Service Client (STT -> LLM -> TTS loop) ---
+    const chatMessages = document.getElementById('chat-messages');
+    const chatInput = document.getElementById('chat-input');
+    const chatSendBtn = document.getElementById('chat-send-btn');
+    const micBtn = document.getElementById('mic-btn');
+    const assistantStatus = document.getElementById('assistant-status');
+    const assistantVoiceSelect = document.getElementById('assistant-voice-select');
+    const assistantAudioPlayer = document.getElementById('assistant-audio-player');
+    const assistantInstructions = document.getElementById('assistant-instructions');
+
+    let chatHistory = [];
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let isRecording = false;
+
+    function addBubble(role, text) {
+        const bubble = document.createElement('div');
+        bubble.className = `chat-bubble ${role}`;
+        bubble.textContent = text;
+        chatMessages.appendChild(bubble);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+    }
+
+    function setAssistantStatus(text) {
+        assistantStatus.textContent = text || '';
+    }
+
+    async function sendToAssistant(message) {
+        const text = message.trim();
+        if (!text) return;
+
+        addBubble('user', text);
+        chatInput.value = '';
+        chatSendBtn.disabled = true;
+
+        try {
+            setAssistantStatus('Réflexion...');
+            const chatResponse = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    message: text,
+                    history: chatHistory,
+                    instructions: assistantInstructions.value.trim(),
+                }),
+            });
+
+            if (!chatResponse.ok) {
+                const err = await chatResponse.json();
+                throw new Error(err.error || 'La réponse a échoué');
+            }
+
+            const { reply } = await chatResponse.json();
+            chatHistory.push({ role: 'user', content: text });
+            chatHistory.push({ role: 'assistant', content: reply });
+            addBubble('assistant', reply);
+
+            setAssistantStatus('Génération de la voix...');
+            const speakResponse = await fetch('/api/speak', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ text: reply, voice: assistantVoiceSelect.value }),
+            });
+
+            if (speakResponse.ok) {
+                const blob = await speakResponse.blob();
+                assistantAudioPlayer.src = URL.createObjectURL(blob);
+                assistantAudioPlayer.play().catch(() => {});
+            }
+
+            setAssistantStatus('');
+        } catch (error) {
+            console.error('Error:', error);
+            setAssistantStatus('Erreur: ' + error.message);
+        } finally {
+            chatSendBtn.disabled = false;
+        }
+    }
+
+    chatSendBtn.addEventListener('click', () => sendToAssistant(chatInput.value));
+    chatInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') sendToAssistant(chatInput.value);
+    });
+
+    // Mic recording -> /api/transcribe -> auto-send
+    micBtn.addEventListener('click', async () => {
+        if (!isRecording) {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                mediaRecorder = new MediaRecorder(stream);
+                recordedChunks = [];
+
+                mediaRecorder.ondataavailable = (e) => {
+                    if (e.data.size > 0) recordedChunks.push(e.data);
+                };
+
+                mediaRecorder.onstop = async () => {
+                    stream.getTracks().forEach((track) => track.stop());
+                    const audioBlob = new Blob(recordedChunks, { type: 'audio/webm' });
+
+                    setAssistantStatus('Transcription...');
+                    const formData = new FormData();
+                    formData.append('audio', audioBlob, 'recording.webm');
+
+                    try {
+                        const res = await fetch('/api/transcribe', { method: 'POST', body: formData });
+                        if (!res.ok) {
+                            const err = await res.json();
+                            throw new Error(err.error || 'Transcription échouée');
+                        }
+                        const { text } = await res.json();
+                        if (text && text.trim()) {
+                            sendToAssistant(text);
+                        } else {
+                            setAssistantStatus('');
+                        }
+                    } catch (error) {
+                        console.error('Error:', error);
+                        setAssistantStatus('Erreur: ' + error.message);
+                    }
+                };
+
+                mediaRecorder.start();
+                isRecording = true;
+                micBtn.classList.add('recording');
+                setAssistantStatus('Écoute en cours... cliquez pour arrêter.');
+            } catch (error) {
+                console.error('Error:', error);
+                alert("Impossible d'accéder au microphone: " + error.message);
+            }
+        } else {
+            mediaRecorder.stop();
+            isRecording = false;
+            micBtn.classList.remove('recording');
+        }
+    });
 });
